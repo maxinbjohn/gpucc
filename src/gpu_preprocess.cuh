@@ -276,13 +276,37 @@ struct PpDepLog {
 };
 
 __device__ __forceinline__ uint32_t ld_acquire_u32(const uint32_t* p) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
     uint32_t v;
     asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p));
     return v;
+#else
+    uint32_t v = *(const volatile uint32_t*)p;
+    __threadfence();
+    return v;
+#endif
 }
 
 __device__ __forceinline__ void st_release_u32(uint32_t* p, uint32_t v) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
     asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(p), "r"(v));
+#else
+    __threadfence();
+    *(volatile uint32_t*)p = v;
+#endif
+}
+
+__device__ __forceinline__ uint32_t warp_match_any_u32(uint32_t mask, uint32_t value) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
+    return __match_any_sync(mask, value);
+#else
+    uint32_t result = 0u;
+    for (uint32_t i = 0u; i < 32u; i++) {
+        uint32_t other = __shfl_sync(mask, value, (int)i);
+        if (other == value) result |= (1u << i);
+    }
+    return result & mask;
+#endif
 }
 
 struct PpTuState {
@@ -9035,7 +9059,7 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
                         }
                     }
                     uint32_t bkey   = active ? b : (0x80000000u | lane);
-                    uint32_t same_b = __match_any_sync(0xFFFFFFFFu, bkey);
+                    uint32_t same_b = warp_match_any_u32(0xFFFFFFFFu, bkey);
                     uint32_t lt_m   = (1u << lane) - 1u;
                     bool dup_b      = active && ((same_b & lt_m) != 0u);
                     uint32_t bad_m  = __ballot_sync(0xFFFFFFFFu, (!active) || bad_def || dup_b);
@@ -9139,7 +9163,7 @@ __global__ __launch_bounds__(32, 2) void k_pp_skeleton_fast(
                         }
                         // Intra-batch hash-bucket collision check via Ampere __match_any_sync!
                         uint32_t bkey   = is_def ? b : (0x80000000u | lane);
-                        uint32_t same_b = __match_any_sync(0xFFFFFFFFu, bkey);
+                        uint32_t same_b = warp_match_any_u32(0xFFFFFFFFu, bkey);
                         uint32_t lt_m   = (1u << lane) - 1u;
                         bool dup_b      = is_def && ((same_b & lt_m) != 0u);
                         uint32_t bad_m  = __ballot_sync(0xFFFFFFFFu, (lane >= run) || bad_def || dup_b);

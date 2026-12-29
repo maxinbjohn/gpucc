@@ -67,6 +67,16 @@ enum CompileFlags : uint32_t {
 // ============================================================
 // Device utility functions
 // ============================================================
+__device__ __forceinline__ void gpucc_nanosleep(uint32_t ns) {
+#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 700)
+    __nanosleep(ns);
+#else
+    uint64_t start = clock64();
+    uint64_t cycles = (uint64_t)ns * 2ULL;
+    while (clock64() - start < cycles) {}
+#endif
+}
+
 __host__ __device__ __forceinline__ uint64_t fnv1a_hash(const char* s, uint32_t len) {
     uint64_t h = 14695981039346656037ULL;
     for (uint32_t i = 0; i < len; i++) {
