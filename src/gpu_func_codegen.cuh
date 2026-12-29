@@ -6596,7 +6596,9 @@ struct FuncCompilerT {
             if (!op.is_output && op.allow_imm) {
                 int64_t iv = 0;
                 if (is_range_pure_const(op.expr_s, op.expr_e, iv)) {
-                    op.kind = 3; op.imm_val = iv; continue;
+                    if (!op.allow_reg || (iv >= -2147483648LL && iv <= 2147483647LL)) {
+                        op.kind = 3; op.imm_val = iv; continue;
+                    }
                 }
                 uint32_t gsid = 0; int64_t gadd = 0;
                 if (try_extract_global_sym_expr(op.expr_s, op.expr_e, false, gsid, gadd)) {

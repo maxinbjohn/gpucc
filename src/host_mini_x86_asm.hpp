@@ -1800,6 +1800,8 @@ static inline bool emit_insn(const AsmStmt& st, const ExprCtx& ctx, MiniAsOut& o
                 emit_rex_for_rm(out, 4, 0, a); out.emit8(0xFF); return emit_modrm_rm(out, 6, a);
             }
             if (a.kind == OP_IMM) {
+                if (a.imm.kind == VK_ABS && !a.imm.unresolved &&
+                    (a.imm.val < -2147483648LL || a.imm.val > 2147483647LL)) return false;
                 if (a.imm.kind == VK_ABS && !a.imm.unresolved && a.imm.val >= -128 && a.imm.val <= 127) {
                     out.emit8(0x6A); out.emit8((uint8_t)(int8_t)a.imm.val); return true;
                 }
@@ -2022,6 +2024,8 @@ static inline bool emit_insn(const AsmStmt& st, const ExprCtx& ctx, MiniAsOut& o
                     else out.emit32((uint32_t)src.imm.val);
                     return true;
                 }
+                if (sz == 8 && src.imm.kind == VK_ABS &&
+                    (src.imm.val < -2147483648LL || src.imm.val > 2147483647LL)) return false;
                 int imm_sz = (sz == 8) ? 4 : sz;
                 if (sz == 2) out.emit8(0x66);
                 emit_rex_for_rm(out, sz, 0, dst, sz == 1);
@@ -2093,6 +2097,7 @@ static inline bool emit_insn(const AsmStmt& st, const ExprCtx& ctx, MiniAsOut& o
             if (src.kind == OP_IMM && (dst.kind == OP_REG || dst.kind == OP_MEM)) {
                 if (src.imm.kind != VK_ABS) return false;
                 int64_t v = src.imm.val;
+                if (sz == 8 && (v < -2147483648LL || v > 2147483647LL)) return false;
                 if (sz == 1) {
                     emit_rex_for_rm(out, 1, 0, dst, true);
                     if (dst.kind == OP_REG && dst.reg.num == 0 && dst.reg.cls == RC_GPR) {
@@ -2142,6 +2147,7 @@ static inline bool emit_insn(const AsmStmt& st, const ExprCtx& ctx, MiniAsOut& o
             }
             if (src.kind == OP_IMM && (dst.kind == OP_REG || dst.kind == OP_MEM)) {
                 if (src.imm.kind != VK_ABS) return false;
+                if (sz == 8 && (src.imm.val < -2147483648LL || src.imm.val > 2147483647LL)) return false;
                 int imm_sz = (sz == 8) ? 4 : sz;
                 if (sz == 2) out.emit8(0x66);
                 emit_rex_for_rm(out, sz, 0, dst, sz == 1);
