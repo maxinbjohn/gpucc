@@ -21,7 +21,15 @@
 #include <thread>
 #include <atomic>
 #if defined(__AVX2__) || defined(__SSE2__)
+#if defined(__CUDACC__)
+#define __builtin_ia32_ldtilecfg(x) ((void)0)
+#define __builtin_ia32_sttilecfg(x) ((void)0)
+#endif
 #include <immintrin.h>
+#if defined(__CUDACC__)
+#undef __builtin_ia32_ldtilecfg
+#undef __builtin_ia32_sttilecfg
+#endif
 #endif
 
 namespace fs = std::filesystem;
