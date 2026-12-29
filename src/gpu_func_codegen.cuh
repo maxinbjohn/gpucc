@@ -632,9 +632,9 @@ struct FuncCompilerT {
     // Returns: 1 = evaluated cleanly (out_val set), 0 = definitely impure (runtime var/call), -1 = needs ConstEval fallback.
     __device__ __noinline__ int try_eval_fast_const(uint32_t s, uint32_t e, int64_t& out_val) const {
         int64_t vst[24];
-        uint8_t ust[24];
+        uint8_t cst[24];
         uint8_t ost[24];
-        vst[0] = 0; ust[0] = 0; ost[0] = 0;
+        vst[0] = 0; cst[0] = 0; ost[0] = 0;
         int vsp = 0, osp = 0;
         bool expect_val = true;
         auto op_prec = [](uint8_t op) -> int {
@@ -657,39 +657,35 @@ struct FuncCompilerT {
             uint8_t op = ost[--osp];
             if (op >= 200u) {
                 if (vsp < 1) return false;
-                if (op == 201u) vst[vsp - 1] = -vst[vsp - 1];
-                else if (op == 202u) vst[vsp - 1] = ~vst[vsp - 1];
-                else if (op == 203u) { vst[vsp - 1] = (vst[vsp - 1] == 0) ? 1 : 0; ust[vsp - 1] = 0; }
+                uint8_t co = (op == 200u) ? 30u : (op == 201u) ? 31u : (op == 202u) ? 32u : 33u;
+                ConstEval::ce_apply_unary(co, vst[vsp - 1], cst[vsp - 1]);
                 return true;
             }
             if (vsp < 2) return false;
-            int64_t r = vst[--vsp]; uint8_t ru = ust[vsp];
-            int64_t l = vst[vsp - 1]; uint8_t lu = ust[vsp - 1];
-            uint8_t cu = lu | ru;
-            int64_t res = 0; uint8_t res_u = cu;
+            int64_t r = vst[--vsp]; uint8_t rct = cst[vsp];
+            uint8_t bo = 0;
             switch (op) {
-                case TK_PLUS:    res = l + r; break;
-                case TK_MINUS:   res = l - r; break;
-                case TK_STAR:    res = l * r; break;
-                case TK_SLASH:   if (r == 0) return false; res = cu ? (int64_t)((uint64_t)l / (uint64_t)r) : (l / r); break;
-                case TK_PERCENT: if (r == 0) return false; res = cu ? (int64_t)((uint64_t)l % (uint64_t)r) : (l % r); break;
-                case TK_SHL:     res = (int64_t)((uint64_t)l << ((uint64_t)r & 63u)); res_u = lu; break;
-                case TK_SHR:     res = lu ? (int64_t)((uint64_t)l >> ((uint64_t)r & 63u)) : (l >> ((uint64_t)r & 63u)); res_u = lu; break;
-                case TK_AMP:     res = l & r; break;
-                case TK_CARET:   res = l ^ r; break;
-                case TK_PIPE:    res = l | r; break;
-                case TK_EQ:      res = (l == r) ? 1 : 0; res_u = 0; break;
-                case TK_NE:      res = (l != r) ? 1 : 0; res_u = 0; break;
-                case TK_LT:      res = (cu ? ((uint64_t)l <  (uint64_t)r) : (l <  r)) ? 1 : 0; res_u = 0; break;
-                case TK_LE:      res = (cu ? ((uint64_t)l <= (uint64_t)r) : (l <= r)) ? 1 : 0; res_u = 0; break;
-                case TK_GT:      res = (cu ? ((uint64_t)l >  (uint64_t)r) : (l >  r)) ? 1 : 0; res_u = 0; break;
-                case TK_GE:      res = (cu ? ((uint64_t)l >= (uint64_t)r) : (l >= r)) ? 1 : 0; res_u = 0; break;
-                case TK_LAND:    res = (l != 0 && r != 0) ? 1 : 0; res_u = 0; break;
-                case TK_LOR:     res = (l != 0 || r != 0) ? 1 : 0; res_u = 0; break;
+                case TK_STAR:    bo = 2; break;
+                case TK_SLASH:   if (r == 0) return false; bo = 3; break;
+                case TK_PERCENT: if (r == 0) return false; bo = 4; break;
+                case TK_PLUS:    bo = 5; break;
+                case TK_MINUS:   bo = 6; break;
+                case TK_SHL:     bo = 7; break;
+                case TK_SHR:     bo = 8; break;
+                case TK_LT:      bo = 9; break;
+                case TK_LE:      bo = 10; break;
+                case TK_GT:      bo = 11; break;
+                case TK_GE:      bo = 12; break;
+                case TK_EQ:      bo = 13; break;
+                case TK_NE:      bo = 14; break;
+                case TK_AMP:     bo = 15; break;
+                case TK_CARET:   bo = 16; break;
+                case TK_PIPE:    bo = 17; break;
+                case TK_LAND:    bo = 18; break;
+                case TK_LOR:     bo = 19; break;
                 default: return false;
             }
-            vst[vsp - 1] = res;
-            ust[vsp - 1] = res_u;
+            ConstEval::ce_apply_binary(bo, vst[vsp - 1], cst[vsp - 1], r, rct);
             return true;
         };
         for (uint32_t p = s; p < e; p++) {
@@ -697,13 +693,14 @@ struct FuncCompilerT {
             if (expect_val) {
                 if (k == TK_INT) {
                     if (vsp >= 24) return -1;
-                    vst[vsp] = (int64_t)__ldg(cur.vals + p);
-                    ust[vsp] = (__ldg(cur.ts->d_flags + p) & TF_UNSIGNED) ? 1u : 0u;
+                    uint64_t uv = __ldg(cur.vals + p);
+                    vst[vsp] = (int64_t)uv;
+                    cst[vsp] = ConstEval::ce_int_lit_ct(uv, __ldg(cur.ts->d_flags + p));
                     vsp++; expect_val = false;
                 } else if (k == TK_CHAR) {
                     if (vsp >= 24) return -1;
                     vst[vsp] = (int64_t)__ldg(cur.vals + p);
-                    ust[vsp] = 0u;
+                    cst[vsp] = 0u;
                     vsp++; expect_val = false;
                 } else if (k == TK_LPAREN) {
                     if (osp >= 24) return -1;
@@ -721,11 +718,11 @@ struct FuncCompilerT {
                         if (lv.kind == 0 && lv.known_kind == 1) {
                             if (vsp >= 24) return -1;
                             vst[vsp] = lv.enum_val;
-                            ust[vsp] = env->types[lv.type_id].is_unsigned ? 1u : 0u;
+                            cst[vsp] = ConstEval::ce_enum_ct(lv.enum_val);
                             vsp++; expect_val = false;
                         } else if (lv.kind == 3) {
                             if (vsp >= 24) return -1;
-                            vst[vsp] = lv.enum_val; ust[vsp] = 0u;
+                            vst[vsp] = lv.enum_val; cst[vsp] = ConstEval::ce_enum_ct(lv.enum_val);
                             vsp++; expect_val = false;
                         } else if (lv.kind == 2) {
                             return -1; // local typedef (possible cast)
@@ -736,7 +733,8 @@ struct FuncCompilerT {
                         int32_t sid = tu_find_sym(*env, cur.src, env->sym_hash, h, nm, nl);
                         if (sid >= 0 && env->syms[sid].kind == SYM_ENUMVAL) {
                             if (vsp >= 24) return -1;
-                            vst[vsp] = env->syms[sid].val; ust[vsp] = 0u;
+                            int64_t ev = env->syms[sid].val;
+                            vst[vsp] = ev; cst[vsp] = ConstEval::ce_enum_ct(ev);
                             vsp++; expect_val = false;
                         } else if (sid >= 0 && (env->syms[sid].kind == SYM_TYPEDEF ||
                                                 (env->syms[sid].kind == SYM_FUNC && env->syms[sid].is_inline_asm == 2))) {

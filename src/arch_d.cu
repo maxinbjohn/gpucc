@@ -1478,11 +1478,12 @@ __global__ void k_match_cand_parens(
 // Returns: 1 = constant (out_val set), 0 = definitely non-const, -1 = complex (defer to general/ConstEval)
 __device__ __noinline__ int cand_try_fast_arith(
     const uint8_t* f_kind, const uint32_t* f_off, const uint32_t* f_len,
-    const uint64_t* f_val, const char* f_src, const uint32_t* dm,
+    const uint64_t* f_val, const uint16_t* f_flags, const char* f_src, const uint32_t* dm,
     const char* wave_src, const TuEnv& env,
     uint32_t s, uint32_t e, int64_t& out_val)
 {
     int64_t vst[32] = {};
+    uint8_t cst[32] = {};
     uint8_t ost[32] = {}; // 0 = '(', 201 = u+, 202 = u-, 203 = u~, 204 = u!, else binary TK_*
     int vsp = 0, osp = 0;
     bool expect_val = true;
@@ -1508,36 +1509,35 @@ __device__ __noinline__ int cand_try_fast_arith(
         uint8_t op = ost[--osp];
         if (op >= 201u) {
             if (vsp < 1) return false;
-            int64_t a = vst[vsp - 1];
-            if (op == 202u) vst[vsp - 1] = -a;
-            else if (op == 203u) vst[vsp - 1] = ~a;
-            else if (op == 204u) vst[vsp - 1] = (a == 0) ? 1 : 0;
+            uint8_t co = (op == 201u) ? 30u : (op == 202u) ? 31u : (op == 203u) ? 32u : 33u;
+            ConstEval::ce_apply_unary(co, vst[vsp - 1], cst[vsp - 1]);
             return true;
         }
         if (vsp < 2) return false;
-        int64_t b = vst[--vsp], a = vst[vsp - 1], r = 0;
+        int64_t b = vst[--vsp]; uint8_t bct = cst[vsp];
+        uint8_t bo = 0;
         switch (op) {
-            case TK_STAR:    r = a * b; break;
-            case TK_SLASH:   r = b ? (a / b) : 0; break;
-            case TK_PERCENT: r = b ? (a % b) : 0; break;
-            case TK_PLUS:    r = a + b; break;
-            case TK_MINUS:   r = a - b; break;
-            case TK_SHL:     r = (int64_t)((uint64_t)a << (b & 63)); break;
-            case TK_SHR:     r = a >> (b & 63); break;
-            case TK_LT:      r = a < b; break;
-            case TK_LE:      r = a <= b; break;
-            case TK_GT:      r = a > b; break;
-            case TK_GE:      r = a >= b; break;
-            case TK_EQ:      r = a == b; break;
-            case TK_NE:      r = a != b; break;
-            case TK_AMP:     r = a & b; break;
-            case TK_CARET:   r = a ^ b; break;
-            case TK_PIPE:    r = a | b; break;
-            case TK_LAND:    r = (a && b) ? 1 : 0; break;
-            case TK_LOR:     r = (a || b) ? 1 : 0; break;
+            case TK_STAR:    bo = 2; break;
+            case TK_SLASH:   bo = 3; break;
+            case TK_PERCENT: bo = 4; break;
+            case TK_PLUS:    bo = 5; break;
+            case TK_MINUS:   bo = 6; break;
+            case TK_SHL:     bo = 7; break;
+            case TK_SHR:     bo = 8; break;
+            case TK_LT:      bo = 9; break;
+            case TK_LE:      bo = 10; break;
+            case TK_GT:      bo = 11; break;
+            case TK_GE:      bo = 12; break;
+            case TK_EQ:      bo = 13; break;
+            case TK_NE:      bo = 14; break;
+            case TK_AMP:     bo = 15; break;
+            case TK_CARET:   bo = 16; break;
+            case TK_PIPE:    bo = 17; break;
+            case TK_LAND:    bo = 18; break;
+            case TK_LOR:     bo = 19; break;
             default: return false;
         }
-        vst[vsp - 1] = r;
+        ConstEval::ce_apply_binary(bo, vst[vsp - 1], cst[vsp - 1], b, bct);
         return true;
     };
 
@@ -1546,8 +1546,10 @@ __device__ __noinline__ int cand_try_fast_arith(
         if (expect_val) {
             if (k == TK_INT || k == TK_CHAR) {
                 if (vsp >= 32) return -1;
-                vst[vsp++] = (int64_t)__ldg(f_val + p);
-                expect_val = false;
+                uint64_t uv = __ldg(f_val + p);
+                vst[vsp] = (int64_t)uv;
+                cst[vsp] = (k == TK_INT) ? ConstEval::ce_int_lit_ct(uv, f_flags ? __ldg(f_flags + p) : 0u) : 0u;
+                vsp++; expect_val = false;
             } else if (k == TK_LPAREN) {
                 if (osp >= 32) return -1;
                 ost[osp++] = 0u;
@@ -1561,15 +1563,17 @@ __device__ __noinline__ int cand_try_fast_arith(
                 uint8_t sk = __ldg(&env.syms[sid].kind);
                 if (sk == SYM_ENUMVAL) {
                     if (vsp >= 32) return -1;
-                    vst[vsp++] = env.syms[sid].val;
-                    expect_val = false;
+                    int64_t ev = env.syms[sid].val;
+                    vst[vsp] = ev; cst[vsp] = ConstEval::ce_enum_ct(ev);
+                    vsp++; expect_val = false;
                 } else if (sk == SYM_FUNC && __ldg(&env.syms[sid].is_inline_asm) == 2 &&
                            p + 1 < e && __ldg(f_kind + p + 1) == TK_LPAREN) {
                     uint32_t rp = dm ? __ldg(dm + p + 1) : UINT32_MAX;
                     if (rp == UINT32_MAX || rp >= e) return -1;
                     if (vsp >= 32) return -1;
                     uint64_t cv = (uint64_t)env.syms[sid].body_start | ((uint64_t)env.syms[sid].body_end << 32);
-                    vst[vsp++] = (int64_t)cv;
+                    vst[vsp] = (int64_t)cv; cst[vsp] = 3u;
+                    vsp++;
                     p = rp;
                     expect_val = false;
                 } else if (sk == SYM_TYPEDEF) {
@@ -1779,7 +1783,7 @@ __device__ bool eval_const_cand_range(
 
         // 8. Out-of-line zero-recursion fast arithmetic path (keeps recursive frame tiny!)
         int64_t v = 0;
-        int fast_r = cand_try_fast_arith(f_kind, f_off, f_len, f_val, f_src, dm, wave_src, env, s, e, v);
+        int fast_r = cand_try_fast_arith(f_kind, f_off, f_len, f_val, fts.d_flags, f_src, dm, wave_src, env, s, e, v);
         if (fast_r == 1) { out_val = invert_res ? (v == 0 ? 1 : 0) : v; return true; }
         if (fast_r == 0 && !has_top_amp) return false;
 
@@ -3670,9 +3674,9 @@ __device__ __noinline__ bool par_static_eval_int(
     uint32_t s, uint32_t e, int64_t& out_val)
 {
     int64_t vst[24];
-    uint8_t ust[24];
+    uint8_t cst[24];
     uint8_t ost[24];
-    vst[0] = 0; ust[0] = 0; ost[0] = 0;
+    vst[0] = 0; cst[0] = 0; ost[0] = 0;
     int vsp = 0, osp = 0;
     bool expect_val = true;
     auto op_prec = [](uint8_t op) -> int {
@@ -3695,39 +3699,35 @@ __device__ __noinline__ bool par_static_eval_int(
         uint8_t op = ost[--osp];
         if (op >= 200u) {
             if (vsp < 1) return false;
-            if (op == 201u) vst[vsp - 1] = -vst[vsp - 1];
-            else if (op == 202u) vst[vsp - 1] = ~vst[vsp - 1];
-            else if (op == 203u) { vst[vsp - 1] = (vst[vsp - 1] == 0) ? 1 : 0; ust[vsp - 1] = 0; }
+            uint8_t co = (op == 200u) ? 30u : (op == 201u) ? 31u : (op == 202u) ? 32u : 33u;
+            ConstEval::ce_apply_unary(co, vst[vsp - 1], cst[vsp - 1]);
             return true;
         }
         if (vsp < 2) return false;
-        int64_t r = vst[--vsp]; uint8_t ru = ust[vsp];
-        int64_t l = vst[vsp - 1]; uint8_t lu = ust[vsp - 1];
-        uint8_t cu = lu | ru;
-        int64_t res = 0; uint8_t res_u = cu;
+        int64_t r = vst[--vsp]; uint8_t rct = cst[vsp];
+        uint8_t bo = 0;
         switch (op) {
-            case TK_PLUS:    res = l + r; break;
-            case TK_MINUS:   res = l - r; break;
-            case TK_STAR:    res = l * r; break;
-            case TK_SLASH:   if (r == 0) return false; res = cu ? (int64_t)((uint64_t)l / (uint64_t)r) : (l / r); break;
-            case TK_PERCENT: if (r == 0) return false; res = cu ? (int64_t)((uint64_t)l % (uint64_t)r) : (l % r); break;
-            case TK_SHL:     res = (int64_t)((uint64_t)l << ((uint64_t)r & 63u)); res_u = lu; break;
-            case TK_SHR:     res = lu ? (int64_t)((uint64_t)l >> ((uint64_t)r & 63u)) : (l >> ((uint64_t)r & 63u)); res_u = lu; break;
-            case TK_AMP:     res = l & r; break;
-            case TK_CARET:   res = l ^ r; break;
-            case TK_PIPE:    res = l | r; break;
-            case TK_EQ:      res = (l == r) ? 1 : 0; res_u = 0; break;
-            case TK_NE:      res = (l != r) ? 1 : 0; res_u = 0; break;
-            case TK_LT:      res = (cu ? ((uint64_t)l <  (uint64_t)r) : (l <  r)) ? 1 : 0; res_u = 0; break;
-            case TK_LE:      res = (cu ? ((uint64_t)l <= (uint64_t)r) : (l <= r)) ? 1 : 0; res_u = 0; break;
-            case TK_GT:      res = (cu ? ((uint64_t)l >  (uint64_t)r) : (l >  r)) ? 1 : 0; res_u = 0; break;
-            case TK_GE:      res = (cu ? ((uint64_t)l >= (uint64_t)r) : (l >= r)) ? 1 : 0; res_u = 0; break;
-            case TK_LAND:    res = (l != 0 && r != 0) ? 1 : 0; res_u = 0; break;
-            case TK_LOR:     res = (l != 0 || r != 0) ? 1 : 0; res_u = 0; break;
+            case TK_STAR:    bo = 2; break;
+            case TK_SLASH:   if (r == 0) return false; bo = 3; break;
+            case TK_PERCENT: if (r == 0) return false; bo = 4; break;
+            case TK_PLUS:    bo = 5; break;
+            case TK_MINUS:   bo = 6; break;
+            case TK_SHL:     bo = 7; break;
+            case TK_SHR:     bo = 8; break;
+            case TK_LT:      bo = 9; break;
+            case TK_LE:      bo = 10; break;
+            case TK_GT:      bo = 11; break;
+            case TK_GE:      bo = 12; break;
+            case TK_EQ:      bo = 13; break;
+            case TK_NE:      bo = 14; break;
+            case TK_AMP:     bo = 15; break;
+            case TK_CARET:   bo = 16; break;
+            case TK_PIPE:    bo = 17; break;
+            case TK_LAND:    bo = 18; break;
+            case TK_LOR:     bo = 19; break;
             default: return false;
         }
-        vst[vsp - 1] = res;
-        ust[vsp - 1] = res_u;
+        ConstEval::ce_apply_binary(bo, vst[vsp - 1], cst[vsp - 1], r, rct);
         return true;
     };
     for (uint32_t p = s; p < e; p++) {
@@ -3735,13 +3735,14 @@ __device__ __noinline__ bool par_static_eval_int(
         if (expect_val) {
             if (k == TK_INT) {
                 if (vsp >= 24) return false;
-                vst[vsp] = (int64_t)__ldg(cts.d_val + p);
-                ust[vsp] = (__ldg(cts.d_flags + p) & TF_UNSIGNED) ? 1u : 0u;
+                uint64_t uv = __ldg(cts.d_val + p);
+                vst[vsp] = (int64_t)uv;
+                cst[vsp] = ConstEval::ce_int_lit_ct(uv, __ldg(cts.d_flags + p));
                 vsp++; expect_val = false;
             } else if (k == TK_CHAR) {
                 if (vsp >= 24) return false;
                 vst[vsp] = (int64_t)__ldg(cts.d_val + p);
-                ust[vsp] = 0u;
+                cst[vsp] = 0u;
                 vsp++; expect_val = false;
             } else if (k == TK_LPAREN) {
                 if (osp >= 24) return false;
@@ -3754,7 +3755,8 @@ __device__ __noinline__ bool par_static_eval_int(
                 int32_t sid = tu_find_sym_ro(env, wave_src, env.sym_hash, h, cts.d_src + __ldg(cts.d_off + p), __ldg(cts.d_len + p));
                 if (sid >= 0 && env.syms[sid].kind == SYM_ENUMVAL) {
                     if (vsp >= 24) return false;
-                    vst[vsp] = env.syms[sid].val; ust[vsp] = 0u;
+                    int64_t ev = env.syms[sid].val;
+                    vst[vsp] = ev; cst[vsp] = ConstEval::ce_enum_ct(ev);
                     vsp++; expect_val = false;
                 } else return false;
             } else return false;
